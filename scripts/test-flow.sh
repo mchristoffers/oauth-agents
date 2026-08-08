@@ -158,6 +158,45 @@ else
   ok "services do not share credentials"
 fi
 
+echo "== 11. MCP: real protocol traffic survives the gateway =="
+# Needs the paperlessmcp service in docker-compose.yml; skipped otherwise.
+if curl -s -o /dev/null -w '%{http_code}' "$BASE/mcp" | grep -q 401; then
+  ok "MCP endpoint refuses an unauthenticated call"
+
+  hdrcount=$(curl -s -D - -o /dev/null -X POST "$BASE/mcp" -H 'Content-Type: application/json' \
+    -d '{}' | tr -d '\r' | grep -ci '^www-authenticate' || true)
+  check "exactly one WWW-Authenticate header" "$hdrcount" "1"
+
+  res=$(curl -sf "$BASE/.well-known/oauth-protected-resource" \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d["authorization_servers"][0])')
+  check "protected-resource points at the issuer" "$res" "$BASE"
+
+  SID=$(curl -s -X POST "$BASE/mcp" -H "Authorization: Bearer $ACCESS" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}' \
+    -D - -o /dev/null | tr -d '\r' | grep -i '^mcp-session-id:' | cut -d' ' -f2 || true)
+  if [ -n "$SID" ]; then ok "MCP initialize handshake completed"; else bad "MCP initialize failed"; fi
+
+  curl -s -X POST "$BASE/mcp" -H "Authorization: Bearer $ACCESS" -H "Mcp-Session-Id: $SID" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","method":"notifications/initialized"}' -o /dev/null
+  ntools=$(curl -s -X POST "$BASE/mcp" -H "Authorization: Bearer $ACCESS" -H "Mcp-Session-Id: $SID" \
+    -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+    -d '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' | sed 's/^data: //' \
+    | python3 -c "
+import json,sys
+for line in sys.stdin:
+    line = line.strip()
+    if line.startswith('{'):
+        print(len(json.loads(line)['result']['tools'])); break
+else:
+    print(0)")
+  if [ "${ntools:-0}" -gt 0 ]; then ok "tools/list returned $ntools tools through the gateway";
+  else bad "tools/list returned nothing"; fi
+else
+  echo "  SKIP  no /mcp service configured"
+fi
+
 echo
 echo "================  $pass passed, $fail failed  ================"
 [ "$fail" -eq 0 ]

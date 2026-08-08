@@ -52,8 +52,8 @@ server {
 
 SERVICE = """
     # --- {name} ---
-    location {path}/ {{
-{auth_lines}        proxy_pass {upstream}/;
+    location {location} {{
+{auth_lines}        proxy_pass {proxy_target};
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -69,8 +69,11 @@ AUTH_LINES = """        auth_request /_verify;
 """
 
 TAIL = """
+    # The auth service already sends a correct WWW-Authenticate on its 401 and
+    # nginx copies it from the subrequest, so adding one here too would send
+    # the header twice. Only the JSON body is added.
     location @unauthorized {
-        add_header WWW-Authenticate 'Bearer resource_metadata="${ISSUER}/.well-known/oauth-protected-resource"' always;
+        default_type application/json;
         return 401 '{"error":"unauthorized"}';
     }
 
@@ -102,10 +105,18 @@ def main() -> int:
         else:
             inject_lines = '        proxy_set_header Authorization "";\n'
 
+        # strip_path (default true): /foo/bar -> upstream /bar.
+        # strip_path false: the full path is preserved, which is what an MCP
+        # endpoint needs — the server itself serves /mcp and would 404 on /.
+        if svc.get("strip_path", True):
+            location, proxy_target = f"{path}/", f"{upstream}/"
+        else:
+            location, proxy_target = path, upstream
+
         blocks.append(SERVICE.format(
             name=name,
-            path=path,
-            upstream=upstream,
+            location=location,
+            proxy_target=proxy_target,
             auth_lines="" if svc.get("public") else AUTH_LINES,
             inject_lines=inject_lines,
         ))

@@ -33,6 +33,11 @@ ISSUER = os.environ.get("ISSUER") or CONFIG["issuer"]
 CLIENT_ID = CONFIG["client"]["client_id"]
 REDIRECT_URIS = CONFIG["client"]["redirect_uris"]
 
+# What an MCP client is told it is authenticating *to*. Defaults to the
+# issuer; set "protected_resource" in services.json to point at the exact
+# endpoint (e.g. https://host/mcp) when a client is picky about the match.
+PROTECTED_RESOURCE = os.environ.get("PROTECTED_RESOURCE") or CONFIG.get("protected_resource") or ISSUER
+
 CLIENT_SECRET = os.environ["OAUTH_CLIENT_SECRET"]
 USERNAME = os.environ["GATEWAY_USERNAME"]
 PASSWORD = os.environ["GATEWAY_PASSWORD"]
@@ -172,6 +177,14 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
             return self.metadata()
+        # MCP clients look here first to find out which authorization server
+        # guards this resource. Path suffixes are allowed by the spec, so match
+        # the prefix rather than the exact string.
+        if path.startswith("/.well-known/oauth-protected-resource"):
+            return self.send_json(200, {
+                "resource": PROTECTED_RESOURCE,
+                "authorization_servers": [ISSUER],
+            })
         if path == "/authorize":
             return self.authorize_form()
         if path == "/verify":

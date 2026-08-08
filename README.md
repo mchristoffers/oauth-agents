@@ -50,6 +50,8 @@ then `TOKEN_PAPERLESS=...` in `.env`, and `make up`.
 - `inject` — the header the upstream wants. **Omit it** and the client's
   bearer is simply stripped and nothing is added.
 - `public: true` — skip auth entirely for that path.
+- `strip_path: false` — keep the full path when forwarding. An MCP server
+  serves `/mcp` itself and would 404 on `/`, so it needs this.
 
 Secrets referenced here **must** be named `TOKEN_*`. That prefix is exactly
 what nginx is allowed to substitute (`NGINX_ENVSUBST_FILTER`), which is what
@@ -87,6 +89,9 @@ no trailing slash) or the OAuth redirects break.
 - refresh tokens work
 - with several services: one user token opens all of them, each upstream sees
   only its own credential, `public: true` needs none
+- against a real MCP server (PaperlessMCP): unauthenticated calls are refused,
+  the OAuth handshake completes, and `tools/list` returns all 44 tools through
+  the gateway
 
 ## Security notes, honestly
 

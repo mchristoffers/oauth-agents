@@ -27,6 +27,13 @@
   ],
   "services": [
     {
+      "name": "paperlessmcp",
+      "path": "/mcp",
+      "upstream": "http://paperlessmcp:5000",
+      "strip_path": false,
+      "_note": "MCP server serves /mcp itself, so the path must NOT be stripped"
+    },
+    {
       "name": "echo",
       "path": "/echo",
       "upstream": "http://echo:8080",
@@ -50,5 +57,6 @@
       "upstream": "http://echo:8080",
       "public": true
     }
-  ]
+  ],
+  "protected_resource": "http://localhost:8099/mcp"
 }

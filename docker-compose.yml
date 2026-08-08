@@ -37,6 +37,16 @@ services:
     ports:
       - "${GATEWAY_PORT:-8080}:8080"
 
+  # Real PaperlessMCP, for testing the gateway against an actual MCP server.
+  paperlessmcp:
+    image: ghcr.io/barryw/paperlessmcp:latest
+    restart: unless-stopped
+    environment:
+      PAPERLESS_BASE_URL: ${PAPERLESS_BASE_URL:-https://paperless.mchristoffers.dev}
+      PAPERLESS_API_TOKEN: ${PAPERLESS_API_TOKEN:-dummy-token-for-protocol-test}
+    expose:
+      - "5000"
+
   # Test upstream only — echoes back whatever headers it received, which is
   # how the test script proves the injected credential actually arrives.
   # Delete this service once you point services.json at something real.
