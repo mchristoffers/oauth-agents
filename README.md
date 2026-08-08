@@ -69,7 +69,7 @@ current config needs.
 cp .env.example .env
 # generate the three secrets:  openssl rand -base64 32
 make up
-make test          # 24 assertions, end to end
+make test          # 29 assertions, end to end
 ```
 
 `ISSUER` must exactly match the public URL clients use (scheme + host + port,
