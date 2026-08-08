@@ -1,0 +1,49 @@
+name: oauth-agents
+
+services:
+  auth:
+    build: ./auth
+    restart: unless-stopped
+    environment:
+      ISSUER: ${ISSUER:?ISSUER is required}
+      OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:?OAUTH_CLIENT_SECRET is required}
+      GATEWAY_USERNAME: ${GATEWAY_USERNAME:?GATEWAY_USERNAME is required}
+      GATEWAY_PASSWORD: ${GATEWAY_PASSWORD:?GATEWAY_PASSWORD is required}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-3600}
+      REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-2592000}
+    volumes:
+      - ./services.json:/app/services.json:ro
+    expose:
+      - "8000"
+    security_opt:
+      - no-new-privileges:true
+
+  gateway:
+    image: nginx:alpine
+    restart: unless-stopped
+    depends_on:
+      - auth
+    environment:
+      ISSUER: ${ISSUER:?ISSUER is required}
+      # Only these get substituted into the nginx config; nginx's own
+      # $variables ($host, $request_uri, ...) are left untouched.
+      NGINX_ENVSUBST_FILTER: "^(TOKEN_|ISSUER$)"
+      # Upstream credentials, one per ${TOKEN_*} used in services.json.
+      TOKEN_ECHO: ${TOKEN_ECHO:-}
+      TOKEN_ECHO2: ${TOKEN_ECHO2:-}
+    volumes:
+      - ./nginx/templates:/etc/nginx/templates:ro
+    ports:
+      - "${GATEWAY_PORT:-8080}:8080"
+
+  # Test upstream only — echoes back whatever headers it received, which is
+  # how the test script proves the injected credential actually arrives.
+  # Delete this service once you point services.json at something real.
+  echo:
+    image: mendhak/http-https-echo:37
+    restart: unless-stopped
+    environment:
+      HTTP_PORT: "8080"
+    expose:
+      - "8080"
