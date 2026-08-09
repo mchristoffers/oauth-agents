@@ -1,13 +1,32 @@
 # oauth-agents
 
 An OAuth reverse proxy for one upstream that has no login of its own.
-nginx routes, a dependency-free Python service does the OAuth, `.env` holds
-the whole configuration. Two containers, no database, no config file.
+One container, no database, no config file — nginx and a dependency-free
+Python service in the same image, configured entirely through environment
+variables.
 
 ```
 client ──Bearer──▶ nginx ──auth_request──▶ auth  (valid token?)
                      └──▶ UPSTREAM
 ```
+
+## Use it
+
+```yaml
+services:
+  oauth:
+    image: ghcr.io/mchristoffers/oauth-agents:latest
+    environment:
+      ISSUER: https://mcp.example.com
+      UPSTREAM: http://my-mcp-server:5000
+      USERNAME: me
+      PASSWORD: ...
+      JWT_SECRET: ...
+      CLIENT_SECRET: ...
+    ports: ["8080:8080"]
+```
+
+That is the whole integration — nothing to copy into the consuming repo.
 
 ## Why
 
@@ -20,13 +39,15 @@ reconnects.
 
 ## Setup
 
+Developing on the image itself:
+
 ```bash
 cp .env.example .env      # fill it in
 make up
 make test                 # 14 assertions, end to end
 ```
 
-`.env` is everything:
+The environment is everything:
 
 | | |
 |---|---|

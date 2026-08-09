@@ -1,11 +1,15 @@
 name: oauth-agents
 
+# For developing and testing this image. Consumers just reference the
+# published image and set the same environment variables.
 services:
-  auth:
-    build: ./auth
+  oauth:
+    build: .
+    image: ghcr.io/mchristoffers/oauth-agents:latest
     restart: unless-stopped
     environment:
       ISSUER: ${ISSUER:?required}
+      UPSTREAM: ${UPSTREAM:?required}
       USERNAME: ${USERNAME:?required}
       PASSWORD: ${PASSWORD:?required}
       JWT_SECRET: ${JWT_SECRET:?required}
@@ -15,17 +19,5 @@ services:
       REDIRECT_URIS: ${REDIRECT_URIS:-https://claude.ai/api/mcp/auth_callback}
       ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-3600}
       REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-2592000}
-    expose: ["8000"]
-
-  proxy:
-    image: nginx:alpine
-    restart: unless-stopped
-    depends_on: [auth]
-    environment:
-      UPSTREAM: ${UPSTREAM:?required}
-      # Only UPSTREAM is substituted; nginx's own $variables stay untouched.
-      NGINX_ENVSUBST_FILTER: "^UPSTREAM$"
-    volumes:
-      - ./nginx.conf:/etc/nginx/templates/default.conf.template:ro
     ports:
       - "${PORT:-8080}:8080"
