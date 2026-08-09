@@ -1,17 +1,13 @@
-"""Tiny OAuth 2.1 authorization server for the gateway.
+"""OAuth 2.1 in front of something that has no login.
 
-Deliberately dependency-free (stdlib only) and deliberately small: one static
-client, one user, authorization-code + PKCE, HS256 JWTs. It exists to put a
-login in front of upstreams that have none, not to be a general-purpose IdP.
+Everything is configured through environment variables — there is no config
+file. One static client, one user, authorization-code + PKCE, HS256 JWTs.
 
-Endpoints:
-  POST /register                             fake DCR — always the static client
-  GET  /.well-known/oauth-authorization-server
-  GET  /.well-known/openid-configuration     (same document)
-  GET  /authorize                            login form
-  POST /authorize                            check credentials -> issue code
-  POST /token                                code -> access/refresh token
-  GET  /verify                               nginx auth_request target
+  POST /register   always returns the one static client (fake DCR)
+  GET  /authorize  login form      POST /authorize  check password, issue code
+  POST /token      code -> tokens  GET  /verify     nginx auth_request target
+  GET  /.well-known/oauth-authorization-server  (+ openid-configuration)
+  GET  /.well-known/oauth-protected-resource
 """
 
 import base64
@@ -25,32 +21,31 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-CONFIG_PATH = os.environ.get("SERVICES_JSON", "/app/services.json")
-with open(CONFIG_PATH) as fh:
-    CONFIG = json.load(fh)
-
-ISSUER = os.environ.get("ISSUER") or CONFIG["issuer"]
-CLIENT_ID = CONFIG["client"]["client_id"]
-REDIRECT_URIS = CONFIG["client"]["redirect_uris"]
-
-# What an MCP client is told it is authenticating *to*. Defaults to the
-# issuer; set "protected_resource" in services.json to point at the exact
-# endpoint (e.g. https://host/mcp) when a client is picky about the match.
-PROTECTED_RESOURCE = os.environ.get("PROTECTED_RESOURCE") or CONFIG.get("protected_resource") or ISSUER
-
-CLIENT_SECRET = os.environ["OAUTH_CLIENT_SECRET"]
-USERNAME = os.environ["GATEWAY_USERNAME"]
-PASSWORD = os.environ["GATEWAY_PASSWORD"]
+ISSUER = os.environ["ISSUER"].rstrip("/")
+USERNAME = os.environ["USERNAME"]
+PASSWORD = os.environ["PASSWORD"]
 JWT_SECRET = os.environ["JWT_SECRET"]
+CLIENT_SECRET = os.environ["CLIENT_SECRET"]
+CLIENT_ID = os.environ.get("CLIENT_ID", "oauth-agents")
 
 ACCESS_TTL = int(os.environ.get("ACCESS_TOKEN_TTL", "3600"))
 REFRESH_TTL = int(os.environ.get("REFRESH_TOKEN_TTL", str(30 * 24 * 3600)))
 
-# Authorization codes are single-use and short-lived, so in-memory is fine;
-# a restart mid-login just means the user logs in again. Tokens are stateless
-# JWTs and DO survive a restart, since JWT_SECRET comes from .env.
+# Extra redirect URIs, comma separated. Loopback (any port) is always allowed
+# per RFC 8252, which is what CLI clients need; claude.ai's fixed callback is
+# included by default so the connector works out of the box.
+REDIRECT_URIS = [u.strip() for u in os.environ.get(
+    "REDIRECT_URIS", "https://claude.ai/api/mcp/auth_callback").split(",") if u.strip()]
+
 CODES = {}
 CODE_TTL = 300
+
+
+def redirect_ok(uri: str) -> bool:
+    if uri in REDIRECT_URIS:
+        return True
+    parts = urllib.parse.urlparse(uri)
+    return parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")
 
 
 def b64url(raw: bytes) -> str:
@@ -62,38 +57,27 @@ def b64url_decode(txt: str) -> bytes:
 
 
 def jwt_encode(claims: dict) -> str:
-    header = b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
-    payload = b64url(json.dumps(claims, separators=(",", ":")).encode())
-    signing_input = f"{header}.{payload}".encode()
-    sig = hmac.new(JWT_SECRET.encode(), signing_input, hashlib.sha256).digest()
-    return f"{header}.{payload}.{b64url(sig)}"
+    head = b64url(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
+    body = b64url(json.dumps(claims, separators=(",", ":")).encode())
+    sig = hmac.new(JWT_SECRET.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
+    return f"{head}.{body}.{b64url(sig)}"
 
 
 def jwt_decode(token: str) -> dict | None:
     try:
-        header_b64, payload_b64, sig_b64 = token.split(".")
+        head, body, sig = token.split(".")
     except ValueError:
         return None
-    signing_input = f"{header_b64}.{payload_b64}".encode()
-    expected = hmac.new(JWT_SECRET.encode(), signing_input, hashlib.sha256).digest()
-    if not hmac.compare_digest(expected, b64url_decode(sig_b64)):
+    expected = hmac.new(JWT_SECRET.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
+    if not hmac.compare_digest(expected, b64url_decode(sig)):
         return None
     try:
-        claims = json.loads(b64url_decode(payload_b64))
-    except (ValueError, json.JSONDecodeError):
+        claims = json.loads(b64url_decode(body))
+    except ValueError:
         return None
-    if claims.get("exp", 0) < time.time():
-        return None
-    if claims.get("iss") != ISSUER:
+    if claims.get("exp", 0) < time.time() or claims.get("iss") != ISSUER:
         return None
     return claims
-
-
-def purge_codes() -> None:
-    now = time.time()
-    for code, entry in list(CODES.items()):
-        if entry["expires"] < now:
-            del CODES[code]
 
 
 LOGIN_PAGE = """<!doctype html>
@@ -114,10 +98,8 @@ LOGIN_PAGE = """<!doctype html>
 <form method="post">
   <h1>Sign in to continue</h1>
   {fields}
-  <label>Username</label>
-  <input name="username" autofocus autocomplete="username">
-  <label>Password</label>
-  <input name="password" type="password" autocomplete="current-password">
+  <label>Username</label><input name="username" autofocus autocomplete="username">
+  <label>Password</label><input name="password" type="password" autocomplete="current-password">
   <button type="submit">Sign in</button>
   {error}
 </form>
@@ -128,21 +110,19 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "oauth-agents"
 
-    def log_message(self, fmt, *args):  # keep the log line short and quiet
+    def log_message(self, fmt, *args):
         print(f"{self.address_string()} {fmt % args}", flush=True)
 
-    # ---------- helpers ----------
-
-    def send_json(self, status: int, payload: dict) -> None:
-        body = json.dumps(payload).encode()
+    def send_json(self, status, payload):
+        raw = json.dumps(payload).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(raw)
 
-    def send_html(self, status: int, body: str) -> None:
+    def send_html(self, status, body):
         raw = body.encode()
         self.send_response(status)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -150,41 +130,34 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def send_empty(self, status: int, headers: dict | None = None) -> None:
+    def send_empty(self, status, headers=None):
         self.send_response(status)
-        for key, value in (headers or {}).items():
-            self.send_header(key, value)
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def read_form(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
-        raw = self.rfile.read(length).decode() if length else ""
-        return {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
-
-    def read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
-        if not length:
-            return {}
-        try:
-            return json.loads(self.rfile.read(length))
-        except (ValueError, json.JSONDecodeError):
-            return {}
-
-    # ---------- routes ----------
+    def read_form(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        return {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode() if n else "").items()}
 
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
         if path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
-            return self.metadata()
-        # MCP clients look here first to find out which authorization server
-        # guards this resource. Path suffixes are allowed by the spec, so match
-        # the prefix rather than the exact string.
-        if path.startswith("/.well-known/oauth-protected-resource"):
             return self.send_json(200, {
-                "resource": PROTECTED_RESOURCE,
-                "authorization_servers": [ISSUER],
+                "issuer": ISSUER,
+                "authorization_endpoint": f"{ISSUER}/authorize",
+                "token_endpoint": f"{ISSUER}/token",
+                "registration_endpoint": f"{ISSUER}/register",
+                "response_types_supported": ["code"],
+                "grant_types_supported": ["authorization_code", "refresh_token"],
+                "code_challenge_methods_supported": ["S256"],
+                "token_endpoint_auth_methods_supported":
+                    ["client_secret_post", "client_secret_basic", "none"],
+                "scopes_supported": ["openid", "offline_access"],
             })
+        if path.startswith("/.well-known/oauth-protected-resource"):
+            return self.send_json(200, {"resource": ISSUER, "authorization_servers": [ISSUER]})
         if path == "/authorize":
             return self.authorize_form()
         if path == "/verify":
@@ -196,181 +169,124 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
         if path == "/register":
-            return self.register()
+            n = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(n)  # the client's metadata is deliberately ignored
+            return self.send_json(201, {
+                "client_id": CLIENT_ID,
+                "client_secret": CLIENT_SECRET,
+                "client_id_issued_at": 0,
+                "client_secret_expires_at": 0,
+                "redirect_uris": REDIRECT_URIS,
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "client_secret_post",
+            })
         if path == "/authorize":
             return self.authorize_submit()
         if path == "/token":
             return self.token()
         return self.send_json(404, {"error": "not_found"})
 
-    def metadata(self):
-        self.send_json(200, {
-            "issuer": ISSUER,
-            "authorization_endpoint": f"{ISSUER}/authorize",
-            "token_endpoint": f"{ISSUER}/token",
-            "registration_endpoint": f"{ISSUER}/register",
-            "response_types_supported": ["code"],
-            "grant_types_supported": ["authorization_code", "refresh_token"],
-            "code_challenge_methods_supported": ["S256"],
-            "token_endpoint_auth_methods_supported": [
-                "client_secret_post", "client_secret_basic", "none",
-            ],
-            "scopes_supported": ["openid", "offline_access"],
-        })
-
-    def register(self):
-        """Fake DCR: hand back the one static client, never mint a new one."""
-        self.read_json()  # drain the body; the client's metadata is ignored
-        self.send_json(201, {
-            "client_id": CLIENT_ID,
-            "client_secret": CLIENT_SECRET,
-            "client_id_issued_at": 0,
-            "client_secret_expires_at": 0,
-            "redirect_uris": REDIRECT_URIS,
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
-            "token_endpoint_auth_method": "client_secret_post",
-        })
-
-    def _authorize_params(self, query: dict) -> tuple[dict | None, str | None]:
-        redirect_uri = query.get("redirect_uri", [""])[0]
-        if redirect_uri not in REDIRECT_URIS:
-            return None, "redirect_uri not registered"
-        if query.get("client_id", [""])[0] != CLIENT_ID:
-            return None, "unknown client_id"
-        if query.get("code_challenge_method", ["S256"])[0] != "S256":
-            return None, "code_challenge_method must be S256"
-        if not query.get("code_challenge", [""])[0]:
-            return None, "code_challenge required (PKCE is mandatory)"
-        return {
-            "redirect_uri": redirect_uri,
-            "state": query.get("state", [""])[0],
-            "code_challenge": query.get("code_challenge", [""])[0],
-            "scope": query.get("scope", [""])[0],
-        }, None
-
-    def authorize_form(self, error: str = ""):
-        query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        params, problem = self._authorize_params(query)
-        if problem:
-            return self.send_json(400, {"error": "invalid_request", "error_description": problem})
-        fields = "".join(
-            f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v)}">'
-            for k, v in params.items()
-        )
+    def authorize_form(self, error=""):
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        redirect_uri = q.get("redirect_uri", [""])[0]
+        challenge = q.get("code_challenge", [""])[0]
+        if not redirect_ok(redirect_uri):
+            return self.send_json(400, {"error": "invalid_request",
+                                        "error_description": "redirect_uri not allowed"})
+        if not challenge or q.get("code_challenge_method", ["S256"])[0] != "S256":
+            return self.send_json(400, {"error": "invalid_request",
+                                        "error_description": "PKCE (S256) required"})
+        params = {"redirect_uri": redirect_uri, "state": q.get("state", [""])[0],
+                  "code_challenge": challenge, "scope": q.get("scope", [""])[0]}
+        fields = "".join(f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v)}">'
+                         for k, v in params.items())
         err = f'<div class="err">{html.escape(error)}</div>' if error else ""
         return self.send_html(200, LOGIN_PAGE.format(fields=fields, error=err))
 
     def authorize_submit(self):
         form = self.read_form()
-        user_ok = hmac.compare_digest(form.get("username", ""), USERNAME)
-        pass_ok = hmac.compare_digest(form.get("password", ""), PASSWORD)
         redirect_uri = form.get("redirect_uri", "")
-        if redirect_uri not in REDIRECT_URIS:
+        if not redirect_ok(redirect_uri):
             return self.send_json(400, {"error": "invalid_request"})
-        if not (user_ok and pass_ok):
-            # Re-render the form with the original params preserved.
+        ok = (hmac.compare_digest(form.get("username", ""), USERNAME)
+              and hmac.compare_digest(form.get("password", ""), PASSWORD))
+        if not ok:
             self.path = "/authorize?" + urllib.parse.urlencode({
-                "client_id": CLIENT_ID,
-                "redirect_uri": redirect_uri,
-                "state": form.get("state", ""),
+                "redirect_uri": redirect_uri, "state": form.get("state", ""),
                 "code_challenge": form.get("code_challenge", ""),
-                "code_challenge_method": "S256",
-                "scope": form.get("scope", ""),
-            })
+                "code_challenge_method": "S256", "scope": form.get("scope", "")})
             return self.authorize_form(error="Wrong username or password.")
 
-        purge_codes()
+        now = time.time()
+        for c, e in list(CODES.items()):
+            if e["expires"] < now:
+                del CODES[c]
         code = secrets.token_urlsafe(32)
-        CODES[code] = {
-            "challenge": form.get("code_challenge", ""),
-            "redirect_uri": redirect_uri,
-            "scope": form.get("scope", ""),
-            "expires": time.time() + CODE_TTL,
-        }
-        target = redirect_uri + ("&" if "?" in redirect_uri else "?") + urllib.parse.urlencode(
-            {"code": code, "state": form.get("state", "")}
-        )
+        CODES[code] = {"challenge": form.get("code_challenge", ""),
+                       "redirect_uri": redirect_uri, "scope": form.get("scope", ""),
+                       "expires": now + CODE_TTL}
+        sep = "&" if "?" in redirect_uri else "?"
+        target = redirect_uri + sep + urllib.parse.urlencode(
+            {"code": code, "state": form.get("state", "")})
         return self.send_empty(302, {"Location": target})
 
-    def _client_authenticated(self, form: dict) -> bool:
-        """client_secret_post, client_secret_basic, or public (PKCE-only)."""
-        supplied = form.get("client_secret")
-        auth_header = self.headers.get("Authorization", "")
-        if not supplied and auth_header.lower().startswith("basic "):
-            try:
-                decoded = base64.b64decode(auth_header[6:]).decode()
-                _, _, supplied = decoded.partition(":")
-            except (ValueError, UnicodeDecodeError):
-                supplied = None
-        if supplied is None:
-            # Public client: PKCE alone is the proof. Allowed, per OAuth 2.1.
-            return True
-        return hmac.compare_digest(supplied, CLIENT_SECRET)
-
-    def issue_tokens(self, scope: str) -> dict:
+    def issue(self, scope):
         now = int(time.time())
-        access = jwt_encode({
-            "iss": ISSUER, "sub": USERNAME, "aud": CLIENT_ID,
-            "iat": now, "exp": now + ACCESS_TTL, "scope": scope, "typ": "access",
-        })
-        refresh = jwt_encode({
-            "iss": ISSUER, "sub": USERNAME, "aud": CLIENT_ID,
-            "iat": now, "exp": now + REFRESH_TTL, "scope": scope, "typ": "refresh",
-        })
+        base = {"iss": ISSUER, "sub": USERNAME, "aud": CLIENT_ID, "iat": now, "scope": scope}
         return {
-            "access_token": access,
+            "access_token": jwt_encode({**base, "exp": now + ACCESS_TTL, "typ": "access"}),
             "token_type": "Bearer",
             "expires_in": ACCESS_TTL,
-            "refresh_token": refresh,
+            "refresh_token": jwt_encode({**base, "exp": now + REFRESH_TTL, "typ": "refresh"}),
             "scope": scope,
         }
 
     def token(self):
         form = self.read_form()
-        if not self._client_authenticated(form):
+        supplied = form.get("client_secret")
+        auth = self.headers.get("Authorization", "")
+        if not supplied and auth.lower().startswith("basic "):
+            try:
+                _, _, supplied = base64.b64decode(auth[6:]).decode().partition(":")
+            except (ValueError, UnicodeDecodeError):
+                supplied = None
+        # A public client proves itself with PKCE alone, which OAuth 2.1 allows.
+        if supplied is not None and not hmac.compare_digest(supplied, CLIENT_SECRET):
             return self.send_json(401, {"error": "invalid_client"})
 
-        grant = form.get("grant_type")
-        if grant == "refresh_token":
+        if form.get("grant_type") == "refresh_token":
             claims = jwt_decode(form.get("refresh_token", ""))
             if not claims or claims.get("typ") != "refresh":
                 return self.send_json(400, {"error": "invalid_grant"})
-            return self.send_json(200, self.issue_tokens(claims.get("scope", "")))
+            return self.send_json(200, self.issue(claims.get("scope", "")))
 
-        if grant != "authorization_code":
+        if form.get("grant_type") != "authorization_code":
             return self.send_json(400, {"error": "unsupported_grant_type"})
 
-        purge_codes()
         entry = CODES.pop(form.get("code", ""), None)  # single use
-        if not entry:
+        if not entry or entry["expires"] < time.time():
             return self.send_json(400, {"error": "invalid_grant"})
         if form.get("redirect_uri") and form["redirect_uri"] != entry["redirect_uri"]:
             return self.send_json(400, {"error": "invalid_grant"})
-
-        verifier = form.get("code_verifier", "")
-        digest = b64url(hashlib.sha256(verifier.encode()).digest())
+        digest = b64url(hashlib.sha256(form.get("code_verifier", "").encode()).digest())
         if not hmac.compare_digest(digest, entry["challenge"]):
-            return self.send_json(400, {"error": "invalid_grant", "error_description": "PKCE failed"})
-
-        return self.send_json(200, self.issue_tokens(entry["scope"]))
+            return self.send_json(400, {"error": "invalid_grant",
+                                        "error_description": "PKCE failed"})
+        return self.send_json(200, self.issue(entry["scope"]))
 
     def verify(self):
-        """nginx auth_request target: 200 = let it through, 401 = block."""
+        challenge = (f'Bearer resource_metadata='
+                     f'"{ISSUER}/.well-known/oauth-protected-resource"')
         auth = self.headers.get("Authorization", "")
         if not auth.lower().startswith("bearer "):
-            return self.send_empty(401, {
-                "WWW-Authenticate": f'Bearer resource_metadata="{ISSUER}/.well-known/oauth-protected-resource"'
-            })
+            return self.send_empty(401, {"WWW-Authenticate": challenge})
         claims = jwt_decode(auth[7:].strip())
         if not claims or claims.get("typ") != "access":
-            return self.send_empty(401, {
-                "WWW-Authenticate": f'Bearer error="invalid_token", resource_metadata="{ISSUER}/.well-known/oauth-protected-resource"'
-            })
+            return self.send_empty(401, {"WWW-Authenticate": challenge})
         return self.send_empty(200, {"X-Auth-User": str(claims.get("sub", ""))})
 
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", "8000"))
-    print(f"oauth-agents auth server on :{port}, issuer {ISSUER}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", port), Handler).serve_forever()
+    print(f"oauth-agents on :8000, issuer {ISSUER}", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", 8000), Handler).serve_forever()

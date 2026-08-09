@@ -5,55 +5,26 @@ services:
     build: ./auth
     restart: unless-stopped
     environment:
-      ISSUER: ${ISSUER:?ISSUER is required}
-      OAUTH_CLIENT_SECRET: ${OAUTH_CLIENT_SECRET:?OAUTH_CLIENT_SECRET is required}
-      GATEWAY_USERNAME: ${GATEWAY_USERNAME:?GATEWAY_USERNAME is required}
-      GATEWAY_PASSWORD: ${GATEWAY_PASSWORD:?GATEWAY_PASSWORD is required}
-      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      ISSUER: ${ISSUER:?required}
+      USERNAME: ${USERNAME:?required}
+      PASSWORD: ${PASSWORD:?required}
+      JWT_SECRET: ${JWT_SECRET:?required}
+      CLIENT_SECRET: ${CLIENT_SECRET:?required}
+      CLIENT_ID: ${CLIENT_ID:-oauth-agents}
+      REDIRECT_URIS: ${REDIRECT_URIS:-https://claude.ai/api/mcp/auth_callback}
       ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-3600}
       REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-2592000}
-    volumes:
-      - ./services.json:/app/services.json:ro
-    expose:
-      - "8000"
-    security_opt:
-      - no-new-privileges:true
+    expose: ["8000"]
 
-  gateway:
+  proxy:
     image: nginx:alpine
     restart: unless-stopped
-    depends_on:
-      - auth
+    depends_on: [auth]
     environment:
-      ISSUER: ${ISSUER:?ISSUER is required}
-      # Only these get substituted into the nginx config; nginx's own
-      # $variables ($host, $request_uri, ...) are left untouched.
-      NGINX_ENVSUBST_FILTER: "^(TOKEN_|ISSUER$)"
-      # Upstream credentials, one per ${TOKEN_*} used in services.json.
-      TOKEN_ECHO: ${TOKEN_ECHO:-}
-      TOKEN_ECHO2: ${TOKEN_ECHO2:-}
+      UPSTREAM: ${UPSTREAM:?required}
+      # Only UPSTREAM is substituted; nginx's own $variables stay untouched.
+      NGINX_ENVSUBST_FILTER: "^UPSTREAM$"
     volumes:
-      - ./nginx/templates:/etc/nginx/templates:ro
+      - ./nginx.conf:/etc/nginx/templates/default.conf.template:ro
     ports:
-      - "${GATEWAY_PORT:-8080}:8080"
-
-  # Real PaperlessMCP, for testing the gateway against an actual MCP server.
-  paperlessmcp:
-    image: ghcr.io/barryw/paperlessmcp:latest
-    restart: unless-stopped
-    environment:
-      PAPERLESS_BASE_URL: ${PAPERLESS_BASE_URL:-https://paperless.mchristoffers.dev}
-      PAPERLESS_API_TOKEN: ${PAPERLESS_API_TOKEN:-dummy-token-for-protocol-test}
-    expose:
-      - "5000"
-
-  # Test upstream only — echoes back whatever headers it received, which is
-  # how the test script proves the injected credential actually arrives.
-  # Delete this service once you point services.json at something real.
-  echo:
-    image: mendhak/http-https-echo:37
-    restart: unless-stopped
-    environment:
-      HTTP_PORT: "8080"
-    expose:
-      - "8080"
+      - "${PORT:-8080}:8080"
