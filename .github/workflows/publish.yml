@@ -25,4 +25,3 @@ jobs:
           tags: |
             ghcr.io/mchristoffers/oauth-agents:latest
             ghcr.io/mchristoffers/oauth-agents:${{ github.sha }}
-            ghcr.io/mchristoffers/oa-visibility-test:latest

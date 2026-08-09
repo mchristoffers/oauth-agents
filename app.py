@@ -24,9 +24,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ISSUER = os.environ["ISSUER"].rstrip("/")
 USERNAME = os.environ["USERNAME"]
 PASSWORD = os.environ["PASSWORD"]
-JWT_SECRET = os.environ["JWT_SECRET"]
-CLIENT_SECRET = os.environ["CLIENT_SECRET"]
+
+# Derived from the password rather than configured, so it is stable across
+# restarts (tokens survive a redeploy) without being another thing to set.
+# It never leaves this process; forging a token would mean knowing it, which
+# would mean knowing the password, which would let you just log in anyway.
+JWT_SECRET = os.environ.get("JWT_SECRET") or hmac.new(
+    PASSWORD.encode(), b"oauth-agents/jwt", hashlib.sha256).hexdigest()
+
 CLIENT_ID = os.environ.get("CLIENT_ID", "oauth-agents")
+
+# /register hands the client secret to anyone who asks — that is the whole
+# point of the DCR shim — so it cannot be a secret in any real sense. When it
+# is not configured, one is generated per start and the token endpoint stops
+# treating it as proof of anything: PKCE and the login are the real gates.
+CLIENT_SECRET = os.environ.get("CLIENT_SECRET") or secrets.token_urlsafe(32)
+CLIENT_SECRET_ENFORCED = bool(os.environ.get("CLIENT_SECRET"))
 # What clients are told they are authenticating *to*. Defaults to the issuer;
 # set it when the protected thing lives at a sub-path (e.g. .../mcp).
 RESOURCE = os.environ.get("RESOURCE") or ISSUER
@@ -37,8 +50,12 @@ REFRESH_TTL = int(os.environ.get("REFRESH_TOKEN_TTL", str(30 * 24 * 3600)))
 # Extra redirect URIs, comma separated. Loopback (any port) is always allowed
 # per RFC 8252, which is what CLI clients need; claude.ai's fixed callback is
 # included by default so the connector works out of the box.
-REDIRECT_URIS = [u.strip() for u in os.environ.get(
-    "REDIRECT_URIS", "https://claude.ai/api/mcp/auth_callback").split(",") if u.strip()]
+REDIRECT_URIS = [u.strip() for u in os.environ.get("REDIRECT_URIS", "").split(",") if u.strip()]
+
+# Hosts whose callback URLs are accepted without listing every exact URL.
+# claude.ai and ChatGPT mint per-connector callback paths, so pinning the
+# full URL would mean reconfiguring this every time a connector is re-added.
+TRUSTED_REDIRECT_HOSTS = {"claude.ai", "chatgpt.com"}
 
 CODES = {}
 CODE_TTL = 300
@@ -48,7 +65,10 @@ def redirect_ok(uri: str) -> bool:
     if uri in REDIRECT_URIS:
         return True
     parts = urllib.parse.urlparse(uri)
-    return parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")
+    # Loopback on any port, per RFC 8252 — that is what CLI clients need.
+    if parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1"):
+        return True
+    return parts.scheme == "https" and parts.hostname in TRUSTED_REDIRECT_HOSTS
 
 
 def b64url(raw: bytes) -> str:
@@ -179,7 +199,8 @@ class Handler(BaseHTTPRequestHandler):
                 "client_secret": CLIENT_SECRET,
                 "client_id_issued_at": 0,
                 "client_secret_expires_at": 0,
-                "redirect_uris": REDIRECT_URIS,
+                "redirect_uris": REDIRECT_URIS or sorted(
+                    f"https://{h}/" for h in TRUSTED_REDIRECT_HOSTS),
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
                 "token_endpoint_auth_method": "client_secret_post",
@@ -255,7 +276,10 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, UnicodeDecodeError):
                 supplied = None
         # A public client proves itself with PKCE alone, which OAuth 2.1 allows.
-        if supplied is not None and not hmac.compare_digest(supplied, CLIENT_SECRET):
+        # An auto-generated secret is checked against nothing, because every
+        # caller was handed it by /register anyway.
+        if CLIENT_SECRET_ENFORCED and supplied is not None \
+                and not hmac.compare_digest(supplied, CLIENT_SECRET):
             return self.send_json(401, {"error": "invalid_client"})
 
         if form.get("grant_type") == "refresh_token":

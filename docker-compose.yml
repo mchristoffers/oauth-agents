@@ -1,7 +1,7 @@
 name: oauth-agents
 
 # For developing and testing this image. Consumers just reference the
-# published image and set the same environment variables.
+# published image and set the same four required variables.
 services:
   oauth:
     build: .
@@ -12,11 +12,12 @@ services:
       UPSTREAM: ${UPSTREAM:?required}
       USERNAME: ${USERNAME:?required}
       PASSWORD: ${PASSWORD:?required}
-      JWT_SECRET: ${JWT_SECRET:?required}
-      CLIENT_SECRET: ${CLIENT_SECRET:?required}
-      CLIENT_ID: ${CLIENT_ID:-oauth-agents}
+      # Everything below is optional.
       RESOURCE: ${RESOURCE:-}
-      REDIRECT_URIS: ${REDIRECT_URIS:-https://claude.ai/api/mcp/auth_callback}
+      CLIENT_ID: ${CLIENT_ID:-oauth-agents}
+      CLIENT_SECRET: ${CLIENT_SECRET:-}
+      JWT_SECRET: ${JWT_SECRET:-}
+      REDIRECT_URIS: ${REDIRECT_URIS:-}
       ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-3600}
       REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-2592000}
     ports:

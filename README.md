@@ -21,12 +21,21 @@ services:
       UPSTREAM: http://my-mcp-server:5000
       USERNAME: me
       PASSWORD: ...
-      JWT_SECRET: ...
-      CLIENT_SECRET: ...
     ports: ["8080:8080"]
 ```
 
-That is the whole integration — nothing to copy into the consuming repo.
+Those four are all that is required — nothing to copy into the consuming
+repo, no config file, no volume.
+
+The client `/register` hands out is generated at startup. It does not need
+configuring because it cannot be a secret in the first place: the whole point
+of the shim is that `/register` gives it to whoever asks. PKCE and the login
+are what actually gate access, so a supplied client secret is not treated as
+proof of anything unless you set `CLIENT_SECRET` yourself.
+
+`JWT_SECRET` is derived from `PASSWORD` when unset, so tokens stay valid
+across a restart without another variable to manage. Changing the password
+logs everyone out.
 
 ## Why
 
@@ -49,16 +58,20 @@ make test                 # 14 assertions, end to end
 
 The environment is everything:
 
-| | |
+| required | |
 |---|---|
 | `ISSUER` | public URL of this proxy — must match what clients call, exactly |
 | `UPSTREAM` | where authenticated traffic goes |
 | `USERNAME` / `PASSWORD` | the one login |
-| `JWT_SECRET` | signs tokens; changing it logs everyone out |
-| `CLIENT_SECRET` | handed out by `/register` |
-| `CLIENT_ID` | optional, default `oauth-agents` |
-| `REDIRECT_URIS` | optional, comma separated; loopback is always allowed |
-| `PORT` | optional, default 8080 |
+
+| optional | |
+|---|---|
+| `RESOURCE` | what clients authenticate *to*, if it sits at a sub-path |
+| `CLIENT_ID` | default `oauth-agents` |
+| `CLIENT_SECRET` | generated if unset; set it to have it actually enforced |
+| `JWT_SECRET` | derived from `PASSWORD` if unset |
+| `REDIRECT_URIS` | extra callbacks; loopback, claude.ai and chatgpt.com always work |
+| `PORT` | default 8080 |
 
 Access tokens last an hour, refresh tokens 30 days, and both are stateless
 JWTs — a redeploy does not log anyone out.
