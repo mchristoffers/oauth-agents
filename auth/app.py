@@ -27,6 +27,9 @@ PASSWORD = os.environ["PASSWORD"]
 JWT_SECRET = os.environ["JWT_SECRET"]
 CLIENT_SECRET = os.environ["CLIENT_SECRET"]
 CLIENT_ID = os.environ.get("CLIENT_ID", "oauth-agents")
+# What clients are told they are authenticating *to*. Defaults to the issuer;
+# set it when the protected thing lives at a sub-path (e.g. .../mcp).
+RESOURCE = os.environ.get("RESOURCE") or ISSUER
 
 ACCESS_TTL = int(os.environ.get("ACCESS_TOKEN_TTL", "3600"))
 REFRESH_TTL = int(os.environ.get("REFRESH_TOKEN_TTL", str(30 * 24 * 3600)))
@@ -157,7 +160,7 @@ class Handler(BaseHTTPRequestHandler):
                 "scopes_supported": ["openid", "offline_access"],
             })
         if path.startswith("/.well-known/oauth-protected-resource"):
-            return self.send_json(200, {"resource": ISSUER, "authorization_servers": [ISSUER]})
+            return self.send_json(200, {"resource": RESOURCE, "authorization_servers": [ISSUER]})
         if path == "/authorize":
             return self.authorize_form()
         if path == "/verify":

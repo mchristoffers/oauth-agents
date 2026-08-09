@@ -11,6 +11,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:?required}
       CLIENT_SECRET: ${CLIENT_SECRET:?required}
       CLIENT_ID: ${CLIENT_ID:-oauth-agents}
+      RESOURCE: ${RESOURCE:-}
       REDIRECT_URIS: ${REDIRECT_URIS:-https://claude.ai/api/mcp/auth_callback}
       ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL:-3600}
       REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL:-2592000}
