@@ -22,6 +22,11 @@ services:
       USERNAME: me
       PASSWORD: ...
     ports: ["8080:8080"]
+    volumes:
+      - oauth_data:/data      # keeps the signing key across restarts
+
+volumes:
+  oauth_data:
 ```
 
 Those four are the whole configuration — nothing to copy into the consuming
@@ -34,15 +39,17 @@ Everything else is handled for you, and deliberately not configurable:
   point of the shim is that `/register` gives both halves to whoever asks —
   so a client secret arriving at the token endpoint is accepted without being
   checked against anything. PKCE and the login are the real gates.
-- **Token signing** is derived from `PASSWORD`, so tokens stay valid across a
-  restart without another variable to manage. Changing the password logs
-  everyone out.
+- **The signing key** is generated on first start and kept in `/data`, so
+  tokens survive a restart and changing the password does not log anyone out.
+  Mount a volume there — without one a new key is minted on every start, and
+  every restart logs you out.
 - **Callbacks** are accepted by host: loopback on any port (RFC 8252, what CLI
   clients need) plus `claude.ai` and `chatgpt.com`, which mint a fresh
   callback path every time a connector is re-added.
 - **Token lifetimes**: an access token lasts an hour; the refresh token does
-  not expire, so a client that logged in once stays logged in. Changing
-  `PASSWORD` is the revocation lever — it invalidates every token ever issued.
+  not expire, so a client that logged in once stays logged in. To revoke
+  everything, delete the `/data` volume: a fresh signing key invalidates every
+  token ever issued.
 
 ## Why
 

@@ -12,5 +12,8 @@ COPY nginx.conf /etc/nginx/templates/default.conf.template
 COPY start-auth.sh /docker-entrypoint.d/40-start-auth.sh
 RUN chmod +x /docker-entrypoint.d/40-start-auth.sh
 
+RUN mkdir -p /data
+VOLUME /data
+
 ENV NGINX_ENVSUBST_FILTER="^UPSTREAM$"
 EXPOSE 8080

@@ -16,6 +16,7 @@ import hmac
 import html
 import json
 import os
+import pathlib
 import secrets
 import time
 import urllib.parse
@@ -25,11 +26,33 @@ ISSUER = os.environ["ISSUER"].rstrip("/")
 USERNAME = os.environ["USERNAME"]
 PASSWORD = os.environ["PASSWORD"]
 
-# Derived from the password rather than configured, so it is stable across
-# restarts (tokens survive a redeploy) without being another thing to set.
-# It never leaves this process; forging a token would mean knowing it, which
-# would mean knowing the password, which would let you just log in anyway.
-JWT_SECRET = hmac.new(PASSWORD.encode(), b"oauth-agents/jwt", hashlib.sha256).hexdigest()
+# Generated once on first start and kept in /data, so tokens survive a
+# restart and are not tied to the password — changing the password does not
+# log anyone out. Mount a volume at /data or every restart mints a new secret
+# and invalidates every token, which is the failure mode this exists to avoid.
+SECRET_FILE = pathlib.Path(os.environ.get("DATA_DIR", "/data")) / "jwt-secret"
+
+
+def load_or_create_secret() -> str:
+    try:
+        existing = SECRET_FILE.read_text().strip()
+        if existing:
+            return existing
+    except OSError:
+        pass
+    secret = secrets.token_urlsafe(32)
+    try:
+        SECRET_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SECRET_FILE.write_text(secret)
+        SECRET_FILE.chmod(0o600)
+    except OSError as err:
+        print(f"WARNING: cannot persist {SECRET_FILE} ({err}). A new signing key "
+              f"is generated on every start, so every restart logs you out. "
+              f"Mount a volume at {SECRET_FILE.parent} to fix this.", flush=True)
+    return secret
+
+
+JWT_SECRET = load_or_create_secret()
 
 # The client handed out by /register. Not configurable, because /register
 # gives both halves to whoever asks — a secret everyone can fetch protects

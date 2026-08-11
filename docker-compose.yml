@@ -16,3 +16,9 @@ services:
       RESOURCE: ${RESOURCE:-}
     ports:
       - "${PORT:-8080}:8080"
+    volumes:
+      # Keeps the generated signing key, so a restart does not log you out.
+      - oauth_data:/data
+
+volumes:
+  oauth_data:
