@@ -29,32 +29,30 @@ PASSWORD = os.environ["PASSWORD"]
 # restarts (tokens survive a redeploy) without being another thing to set.
 # It never leaves this process; forging a token would mean knowing it, which
 # would mean knowing the password, which would let you just log in anyway.
-JWT_SECRET = os.environ.get("JWT_SECRET") or hmac.new(
-    PASSWORD.encode(), b"oauth-agents/jwt", hashlib.sha256).hexdigest()
+JWT_SECRET = hmac.new(PASSWORD.encode(), b"oauth-agents/jwt", hashlib.sha256).hexdigest()
 
-CLIENT_ID = os.environ.get("CLIENT_ID", "oauth-agents")
-
-# /register hands the client secret to anyone who asks — that is the whole
-# point of the DCR shim — so it cannot be a secret in any real sense. When it
-# is not configured, one is generated per start and the token endpoint stops
-# treating it as proof of anything: PKCE and the login are the real gates.
-CLIENT_SECRET = os.environ.get("CLIENT_SECRET") or secrets.token_urlsafe(32)
-CLIENT_SECRET_ENFORCED = bool(os.environ.get("CLIENT_SECRET"))
+# The client handed out by /register. Not configurable, because /register
+# gives both halves to whoever asks — a secret everyone can fetch protects
+# nothing. PKCE and the login are the real gates, so a client secret sent to
+# the token endpoint is accepted without being checked against anything.
+CLIENT_ID = "oauth-agents"
+CLIENT_SECRET = secrets.token_urlsafe(32)
 # What clients are told they are authenticating *to*. Defaults to the issuer;
 # set it when the protected thing lives at a sub-path (e.g. .../mcp).
 RESOURCE = os.environ.get("RESOURCE") or ISSUER
 
-ACCESS_TTL = int(os.environ.get("ACCESS_TOKEN_TTL", "3600"))
-REFRESH_TTL = int(os.environ.get("REFRESH_TOKEN_TTL", str(30 * 24 * 3600)))
+ACCESS_TTL = 3600
+# Refresh tokens do not expire: a client that logged in once stays logged in.
+# The revocation lever is the password — JWT_SECRET is derived from it, so
+# changing it invalidates every token ever issued.
+REFRESH_TTL = None
 
 # Extra redirect URIs, comma separated. Loopback (any port) is always allowed
 # per RFC 8252, which is what CLI clients need; claude.ai's fixed callback is
 # included by default so the connector works out of the box.
-REDIRECT_URIS = [u.strip() for u in os.environ.get("REDIRECT_URIS", "").split(",") if u.strip()]
-
-# Hosts whose callback URLs are accepted without listing every exact URL.
-# claude.ai and ChatGPT mint per-connector callback paths, so pinning the
-# full URL would mean reconfiguring this every time a connector is re-added.
+# Callbacks are accepted by host rather than by exact URL: claude.ai and
+# ChatGPT mint a fresh per-connector path every time a connector is added, so
+# pinning full URLs would mean reconfiguring this on every re-add.
 TRUSTED_REDIRECT_HOSTS = {"claude.ai", "chatgpt.com"}
 
 CODES = {}
@@ -62,8 +60,6 @@ CODE_TTL = 300
 
 
 def redirect_ok(uri: str) -> bool:
-    if uri in REDIRECT_URIS:
-        return True
     parts = urllib.parse.urlparse(uri)
     # Loopback on any port, per RFC 8252 — that is what CLI clients need.
     if parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1"):
@@ -98,7 +94,10 @@ def jwt_decode(token: str) -> dict | None:
         claims = json.loads(b64url_decode(body))
     except ValueError:
         return None
-    if claims.get("exp", 0) < time.time() or claims.get("iss") != ISSUER:
+    exp = claims.get("exp")
+    if exp is not None and exp < time.time():
+        return None
+    if claims.get("iss") != ISSUER:
         return None
     return claims
 
@@ -199,8 +198,7 @@ class Handler(BaseHTTPRequestHandler):
                 "client_secret": CLIENT_SECRET,
                 "client_id_issued_at": 0,
                 "client_secret_expires_at": 0,
-                "redirect_uris": REDIRECT_URIS or sorted(
-                    f"https://{h}/" for h in TRUSTED_REDIRECT_HOSTS),
+                "redirect_uris": sorted(f"https://{h}/" for h in TRUSTED_REDIRECT_HOSTS),
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
                 "token_endpoint_auth_method": "client_secret_post",
@@ -258,11 +256,14 @@ class Handler(BaseHTTPRequestHandler):
     def issue(self, scope):
         now = int(time.time())
         base = {"iss": ISSUER, "sub": USERNAME, "aud": CLIENT_ID, "iat": now, "scope": scope}
+        refresh = {**base, "typ": "refresh"}
+        if REFRESH_TTL is not None:
+            refresh["exp"] = now + REFRESH_TTL
         return {
             "access_token": jwt_encode({**base, "exp": now + ACCESS_TTL, "typ": "access"}),
             "token_type": "Bearer",
             "expires_in": ACCESS_TTL,
-            "refresh_token": jwt_encode({**base, "exp": now + REFRESH_TTL, "typ": "refresh"}),
+            "refresh_token": jwt_encode(refresh),
             "scope": scope,
         }
 
@@ -278,9 +279,9 @@ class Handler(BaseHTTPRequestHandler):
         # A public client proves itself with PKCE alone, which OAuth 2.1 allows.
         # An auto-generated secret is checked against nothing, because every
         # caller was handed it by /register anyway.
-        if CLIENT_SECRET_ENFORCED and supplied is not None \
-                and not hmac.compare_digest(supplied, CLIENT_SECRET):
-            return self.send_json(401, {"error": "invalid_client"})
+        # Deliberately not checked: /register hands this secret to anyone, so
+        # verifying it would prove nothing. PKCE plus the login is the proof.
+        del supplied
 
         if form.get("grant_type") == "refresh_token":
             claims = jwt_decode(form.get("refresh_token", ""))

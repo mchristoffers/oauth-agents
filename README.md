@@ -24,18 +24,25 @@ services:
     ports: ["8080:8080"]
 ```
 
-Those four are all that is required — nothing to copy into the consuming
+Those four are the whole configuration — nothing to copy into the consuming
 repo, no config file, no volume.
 
-The client `/register` hands out is generated at startup. It does not need
-configuring because it cannot be a secret in the first place: the whole point
-of the shim is that `/register` gives it to whoever asks. PKCE and the login
-are what actually gate access, so a supplied client secret is not treated as
-proof of anything unless you set `CLIENT_SECRET` yourself.
+Everything else is handled for you, and deliberately not configurable:
 
-`JWT_SECRET` is derived from `PASSWORD` when unset, so tokens stay valid
-across a restart without another variable to manage. Changing the password
-logs everyone out.
+- **The client** (`client_id` + `client_secret`) is generated at startup and
+  handed out by `/register`. It cannot be a secret in the first place — the
+  point of the shim is that `/register` gives both halves to whoever asks —
+  so a client secret arriving at the token endpoint is accepted without being
+  checked against anything. PKCE and the login are the real gates.
+- **Token signing** is derived from `PASSWORD`, so tokens stay valid across a
+  restart without another variable to manage. Changing the password logs
+  everyone out.
+- **Callbacks** are accepted by host: loopback on any port (RFC 8252, what CLI
+  clients need) plus `claude.ai` and `chatgpt.com`, which mint a fresh
+  callback path every time a connector is re-added.
+- **Token lifetimes**: an access token lasts an hour; the refresh token does
+  not expire, so a client that logged in once stays logged in. Changing
+  `PASSWORD` is the revocation lever — it invalidates every token ever issued.
 
 ## Why
 
@@ -67,11 +74,7 @@ The environment is everything:
 | optional | |
 |---|---|
 | `RESOURCE` | what clients authenticate *to*, if it sits at a sub-path |
-| `CLIENT_ID` | default `oauth-agents` |
-| `CLIENT_SECRET` | generated if unset; set it to have it actually enforced |
-| `JWT_SECRET` | derived from `PASSWORD` if unset |
-| `REDIRECT_URIS` | extra callbacks; loopback, claude.ai and chatgpt.com always work |
-| `PORT` | default 8080 |
+| `PORT` | host port for the bundled compose file, default 8080 |
 
 Access tokens last an hour, refresh tokens 30 days, and both are stateless
 JWTs — a redeploy does not log anyone out.
