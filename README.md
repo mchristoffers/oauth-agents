@@ -45,7 +45,9 @@ Everything else is handled for you, and deliberately not configurable:
   every restart logs you out.
 - **Callbacks** are accepted by host: loopback on any port (RFC 8252, what CLI
   clients need) plus `claude.ai` and `chatgpt.com`, which mint a fresh
-  callback path every time a connector is re-added.
+  callback path every time a connector is re-added, and `agent.meta.ai`
+  (Meta's agent). `/register` echoes the callbacks a client asks for and
+  refuses the whole registration if one of them would be refused later.
 - **Token lifetimes**: an access token lasts an hour; the refresh token does
   not expire, so a client that logged in once stays logged in. To revoke
   everything, delete the `/data` volume: a fresh signing key invalidates every
@@ -89,6 +91,7 @@ JWTs — a redeploy does not log anyone out.
 ## What the test proves
 
 - `/register` returns the same client every time, whatever is POSTed
+- `/register` accepts and echoes an allowed callback, refuses an unknown one
 - no token and bad token are refused with 401 + `WWW-Authenticate`
 - a wrong password issues no code
 - PKCE is enforced, a wrong `code_verifier` is rejected

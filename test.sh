@@ -24,6 +24,16 @@ idb=$(echo "$b" | python3 -c 'import json,sys;print(json.load(sys.stdin)["client
 if [ "$ida" = "$idb" ]; then ok "one client for every registration ($ida)"; else bad "different clients"; fi
 SECRET=$(echo "$a" | python3 -c 'import json,sys;print(json.load(sys.stdin)["client_secret"])')
 
+echo "== /register checks the callbacks it is given =="
+META_CB="https://agent.meta.ai/api/hatch/oauth/callback"
+m=$(curl -s -w '\n%{http_code}' -X POST "$B/register" -H 'Content-Type: application/json' \
+  -d "{\"client_name\":\"muse\",\"redirect_uris\":[\"$META_CB\"]}")
+check "Meta callback registers" "$(echo "$m" | tail -1)" "201"
+check "registered callback is echoed" \
+  "$(echo "$m" | head -1 | python3 -c 'import json,sys;print(",".join(json.load(sys.stdin)["redirect_uris"]))')" "$META_CB"
+check "unknown callback is refused" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$B/register" \
+  -H 'Content-Type: application/json' -d '{"redirect_uris":["https://evil.example/cb"]}')" "400"
+
 echo "== unauthenticated is refused =="
 check "no token -> 401" "$(curl -s -o /dev/null -w '%{http_code}' "$B/")" "401"
 check "bad token -> 401" "$(curl -s -o /dev/null -w '%{http_code}' "$B/" -H 'Authorization: Bearer nope')" "401"

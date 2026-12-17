@@ -76,7 +76,9 @@ REFRESH_TTL = None
 # Callbacks are accepted by host rather than by exact URL: claude.ai and
 # ChatGPT mint a fresh per-connector path every time a connector is added, so
 # pinning full URLs would mean reconfiguring this on every re-add.
-TRUSTED_REDIRECT_HOSTS = {"claude.ai", "chatgpt.com"}
+# agent.meta.ai is Meta's agent ("Muse"), whose connector calls back to
+# /api/hatch/oauth/callback.
+TRUSTED_REDIRECT_HOSTS = {"claude.ai", "chatgpt.com", "agent.meta.ai"}
 
 CODES = {}
 CODE_TTL = 300
@@ -215,13 +217,25 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlparse(self.path).path
         if path == "/register":
             n = int(self.headers.get("Content-Length") or 0)
-            self.rfile.read(n)  # the client's metadata is deliberately ignored
+            try:
+                meta = json.loads(self.rfile.read(n) or b"{}")
+            except ValueError:
+                meta = {}
+            # The client is always the same static one; only the callbacks are
+            # read, so a client that checks them sees its own echoed back and a
+            # callback we would refuse later is refused here, per RFC 7591.
+            asked = meta.get("redirect_uris") if isinstance(meta, dict) else None
+            asked = [u for u in asked if isinstance(u, str)] if isinstance(asked, list) else []
+            refused = [u for u in asked if not redirect_ok(u)]
+            if refused:
+                return self.send_json(400, {"error": "invalid_redirect_uri",
+                                            "error_description": "redirect_uri not allowed: " + ", ".join(refused)})
             return self.send_json(201, {
                 "client_id": CLIENT_ID,
                 "client_secret": CLIENT_SECRET,
                 "client_id_issued_at": 0,
                 "client_secret_expires_at": 0,
-                "redirect_uris": sorted(f"https://{h}/" for h in TRUSTED_REDIRECT_HOSTS),
+                "redirect_uris": asked or sorted(f"https://{h}/" for h in TRUSTED_REDIRECT_HOSTS),
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
                 "token_endpoint_auth_method": "client_secret_post",
