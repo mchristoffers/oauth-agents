@@ -76,9 +76,9 @@ REFRESH_TTL = None
 # Callbacks are accepted by host rather than by exact URL: claude.ai and
 # ChatGPT mint a fresh per-connector path every time a connector is added, so
 # pinning full URLs would mean reconfiguring this on every re-add.
-# agent.meta.ai is Meta's agent ("Muse"), whose connector calls back to
-# /api/hatch/oauth/callback.
-TRUSTED_REDIRECT_HOSTS = {"claude.ai", "chatgpt.com", "agent.meta.ai"}
+# Meta's agent (agent.meta.ai, "Muse") is deliberately not on this list: it is
+# not to get access.
+TRUSTED_REDIRECT_HOSTS = {"claude.ai", "chatgpt.com"}
 
 CODES = {}
 CODE_TTL = 300

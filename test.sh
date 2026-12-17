@@ -25,12 +25,14 @@ if [ "$ida" = "$idb" ]; then ok "one client for every registration ($ida)"; else
 SECRET=$(echo "$a" | python3 -c 'import json,sys;print(json.load(sys.stdin)["client_secret"])')
 
 echo "== /register checks the callbacks it is given =="
-META_CB="https://agent.meta.ai/api/hatch/oauth/callback"
+CLAUDE_CB="https://claude.ai/api/mcp/auth_callback"
 m=$(curl -s -w '\n%{http_code}' -X POST "$B/register" -H 'Content-Type: application/json' \
-  -d "{\"client_name\":\"muse\",\"redirect_uris\":[\"$META_CB\"]}")
-check "Meta callback registers" "$(echo "$m" | tail -1)" "201"
+  -d "{\"client_name\":\"claude\",\"redirect_uris\":[\"$CLAUDE_CB\"]}")
+check "claude.ai callback registers" "$(echo "$m" | tail -1)" "201"
 check "registered callback is echoed" \
-  "$(echo "$m" | head -1 | python3 -c 'import json,sys;print(",".join(json.load(sys.stdin)["redirect_uris"]))')" "$META_CB"
+  "$(echo "$m" | head -1 | python3 -c 'import json,sys;print(",".join(json.load(sys.stdin)["redirect_uris"]))')" "$CLAUDE_CB"
+check "Meta's agent is refused" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$B/register" \
+  -H 'Content-Type: application/json' -d '{"redirect_uris":["https://agent.meta.ai/api/hatch/oauth/callback"]}')" "400"
 check "unknown callback is refused" "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$B/register" \
   -H 'Content-Type: application/json' -d '{"redirect_uris":["https://evil.example/cb"]}')" "400"
 

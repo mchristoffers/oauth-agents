@@ -45,8 +45,8 @@ Everything else is handled for you, and deliberately not configurable:
   every restart logs you out.
 - **Callbacks** are accepted by host: loopback on any port (RFC 8252, what CLI
   clients need) plus `claude.ai` and `chatgpt.com`, which mint a fresh
-  callback path every time a connector is re-added, and `agent.meta.ai`
-  (Meta's agent). `/register` echoes the callbacks a client asks for and
+  callback path every time a connector is re-added. Meta's agent
+  (`agent.meta.ai`) is refused on purpose. `/register` echoes the callbacks a client asks for and
   refuses the whole registration if one of them would be refused later.
 - **Token lifetimes**: an access token lasts an hour; the refresh token does
   not expire, so a client that logged in once stays logged in. To revoke
